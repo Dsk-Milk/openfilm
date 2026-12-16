@@ -415,7 +415,10 @@ test('Windows counts simultaneous source decoders and both encoders when choosin
   const GB = 2 ** 30;
   const size = { w: 2560, h: 1440 };
   assert.equal(machine(0).available, 0, 'exhausted commit headroom is respected even with free RAM');
-  assert.ok(machine(1 * GB).available <= GB, 'physical RAM and commit headroom are never added together');
+  for (const commit of [GB, 2 * GB, 6.25 * GB, Infinity]) {
+    const budget = machine(commit);
+    assert.equal(budget.available, Math.min(budget.physical, commit), 'the worker reserve is not deducted from the reading');
+  }
   const source = { w: 2160, h: 3840 };
   const layers = [
     { ...source, at: 0, end: 2 }, { ...source, at: 2, end: 5 },

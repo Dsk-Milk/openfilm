@@ -5,7 +5,7 @@ import { syncBuiltinESMExports } from 'node:module';
 import os, { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import test from 'node:test';
-import { canPrepareAhead, copyNeed, playbackColorTags, prepareParts, preparePreviewMatrix, readyPreviewMatrix, seekableCopies, waitSharedCopy, writeParts } from './seekable.mjs';
+import { browserCopies, canPrepareAhead, copyNeed, copyWorkers, playbackColorTags, prepareParts, preparePreviewMatrix, readyPreviewMatrix, seekableCopies, waitSharedCopy, writeParts } from './seekable.mjs';
 
 test('a cancelled copy waiter detaches without stopping the owner or losing a late rejection', { timeout: 2000 }, async () => {
   const job = Promise.withResolvers();
@@ -48,6 +48,30 @@ test('Windows master copies share one worker below 4 GiB free and keep both at t
     assert.deepEqual(progress, [1, 2, 3]);
     assert.equal(peak, expected, 'free=' + bytes + ', fine=' + fine);
   }
+  // A plain Node render worker only has the commit reading that Studio sent it.
+  const platform = Object.getOwnPropertyDescriptor(process, 'platform');
+  Object.defineProperty(process, 'platform', { value: 'win32' });
+  t.after(() => Object.defineProperty(process, 'platform', platform));
+  free = 12 * 2 ** 30;
+  for (const [commitAvailableBytes, fine, expected] of [[boundary - 1, true, 1], [boundary, true, 2],
+    [0, true, 1], [undefined, true, 2], [boundary - 1, false, 2]]) {
+    peak = 0;
+    const progress = [];
+    await browserCopies({}, '', root, files, { fine, commitAvailableBytes, onFile: n => progress.push(n) });
+    assert.deepEqual(progress, [1, 2, 3]);
+    assert.equal(peak, expected, 'commit=' + commitAvailableBytes + ', fine=' + fine);
+  }
+});
+
+test('Windows master copies also serialize when Windows commit headroom is below 4 GiB', () => {
+  const GiB = 2 ** 30;
+  const runtime = (free, commit) => ({ platform: 'win32', free, commit });
+  assert.equal(copyWorkers(true, runtime(12 * GiB, 4 * GiB)), 2, 'RAM ample, 4 GiB commit headroom: two copies');
+  assert.equal(copyWorkers(true, runtime(12 * GiB, 4 * GiB - 1)), 1, 'RAM ample but commit headroom under 4 GiB: one copy');
+  assert.equal(copyWorkers(true, runtime(2 * GiB, 12 * GiB)), 1, 'RAM under 4 GiB still uses one copy');
+  assert.equal(copyWorkers(false, runtime(2 * GiB, 2 * GiB)), 2, 'preview copies keep two workers');
+  assert.equal(copyWorkers(true, { platform: 'darwin', free: 2 * GiB, commit: 2 * GiB }), 2, 'only Windows checks commit headroom');
+  assert.equal(copyWorkers(true, runtime(12 * GiB, Infinity)), 2, 'plain Node, which cannot read commit headroom, keeps two copies');
 });
 
 test('Windows playback colour probe is time bounded and propagates owner cancellation', {

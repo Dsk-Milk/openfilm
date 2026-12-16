@@ -15,15 +15,28 @@ export function windowsCommitAvailable(runtime = process) {
   } catch { /* OS counters unavailable */ }
 }
 
+/** Commit headroom the monitor keeps for Windows and other apps before it calls memory low. */
+const WINDOWS_COMMIT_LOW = 2 ** 30;
+const FREE_LOW = 512 * 2 ** 20;
+const CRITICAL_LOW = 256 * 2 ** 20;
+
 /** @typedef {{ free: number, commit?: number }} Snapshot */
 const snapshot = () => ({ free: freemem(), commit: windowsCommitAvailable() });
+
+/** @param {boolean} freeShort @param {boolean} commitShort @param {number} workers */
+function lowMemoryMessage(freeShort, commitShort, workers) {
+  const shortage = !commitShort ? 'memory' : freeShort ? 'physical memory and committed memory' : 'committed memory (RAM and page file)';
+  const advice = commitShort ? 'Close unused apps or let Windows enlarge its page file.' : 'Close unused apps.';
+  const parallel = workers > 1 ? ' You can also reduce the number of render workers.' : '';
+  return `OpenFilm stopped the export because Windows is low on ${shortage}. ${advice}${parallel}`;
+}
 
 /**
  * Decline to start at critical pressure. Once rendering, tolerate a single brief dip.
  * @param {(error: Error & { code: string }) => void} onLow
- * @param {{ read?: () => Snapshot }} [options]
+ * @param {{ read?: () => Snapshot, workerLimit?: () => number }} [options]
  */
-export function watchWindowsMemory(onLow, { read = snapshot } = {}) {
+export function watchWindowsMemory(onLow, { read = snapshot, workerLimit = () => 0 } = {}) {
   const first = read();
   /** @type {{ freeMemoryAtStartBytes: number, minFreeMemoryBytes: number, commitAvailableAtStartBytes?: number, minCommitAvailableBytes?: number }} */
   const stats = { freeMemoryAtStartBytes: first.free, minFreeMemoryBytes: first.free };
@@ -35,9 +48,11 @@ export function watchWindowsMemory(onLow, { read = snapshot } = {}) {
   function check({ free, commit }, initial = false) {
     stats.minFreeMemoryBytes = Math.min(stats.minFreeMemoryBytes, free);
     if (commit != null) stats.minCommitAvailableBytes = Math.min(stats.minCommitAvailableBytes ?? commit, commit);
-    const low = free < 512 * 2 ** 20 || (commit != null && commit < 2 ** 30);
-    if (low && (initial || wasLow || Math.min(free, commit ?? Infinity) < 256 * 2 ** 20)) {
-      const error = new Error('OpenFilm stopped the export because Windows is low on memory. Close unused apps or reduce the number of render workers and try again.');
+    const freeShort = free < FREE_LOW;
+    const commitShort = commit != null && commit < WINDOWS_COMMIT_LOW;
+    const low = freeShort || commitShort;
+    if (low && (initial || wasLow || Math.min(free, commit ?? Infinity) < CRITICAL_LOW)) {
+      const error = new Error(lowMemoryMessage(freeShort, commitShort, initial ? 0 : workerLimit()));
       onLow(Object.assign(error, { code: 'EXPORT_MEMORY_LOW' }));
       return;
     }
@@ -62,8 +77,8 @@ export async function renderWithWindowsMemory(render, { signal, auto, retrying, 
   for (let attempt = 0; ; attempt++) {
     signal.throwIfAborted();
     const pressure = new AbortController();
-    const watch = watchWindowsMemory(error => pressure.abort(error), { read });
     let workers = 0;
+    const watch = watchWindowsMemory(error => pressure.abort(error), { read, workerLimit: () => workers });
     try {
       pressure.signal.throwIfAborted();
       return await render({ signal: AbortSignal.any([signal, pressure.signal]), commitAvailableBytes: watch.stats.commitAvailableAtStartBytes,

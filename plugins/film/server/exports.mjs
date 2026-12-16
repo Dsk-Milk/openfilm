@@ -3680,7 +3680,8 @@ export function createExports({ onChange = () => {}, captions = subtitlesForExpo
         }
       };
       // One guard covers the shared browser pool and all the postprocessing encoders.
-      const memory = windows && renders.length ? watchWindowsMemory(error => { failed ??= error; stop.abort(); }) : null;
+      const memory = windows && renders.length ? watchWindowsMemory(error => { failed ??= error; stop.abort(); },
+        { workerLimit: () => granted }) : null;
       try {
         let left = totalFrames;
         for (const file of renders) {

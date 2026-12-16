@@ -70,12 +70,16 @@ test('only Windows Electron reports commit headroom, in KiB, including zero', ()
 
 test('a shortage at startup stops the export immediately without scheduling another check', t => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
-  for (const sample of [{ free: 8192 * MiB, commit: 0 }, { free: 511 * MiB }]) {
+  for (const { sample, expected, unexpected } of [
+    { sample: { free: 8192 * MiB, commit: 0 }, expected: /low on committed memory \(RAM and page file\)/, unexpected: /reduce the number of render workers/ },
+    { sample: { free: 511 * MiB }, expected: /low on memory\. Close unused apps/, unexpected: /committed memory|render workers/ },
+  ]) {
     let calls = 0;
     const watch = watchWindowsMemory(error => {
       calls++;
       assert.equal(error.code, 'EXPORT_MEMORY_LOW');
-      assert.match(error.message, /low on memory/);
+      assert.match(error.message, expected);
+      assert.doesNotMatch(error.message, unexpected);
       assert.doesNotMatch(error.message, /^ffmpeg/);
     }, { read: () => sample });
     assert.equal(calls, 1);
@@ -83,6 +87,44 @@ test('a shortage at startup stops the export immediately without scheduling anot
     t.mock.timers.tick(1000);
     assert.equal(calls, 1);
     watch.stop();
+  }
+});
+
+test('commit pressure with ample physical RAM is reported as committed memory, not fewer workers', t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  let sample = { free: 8192 * MiB, commit: 3072 * MiB };
+  let message = '';
+  const watch = watchWindowsMemory(error => { message = error.message; }, { read: () => sample });
+  sample = { free: 8192 * MiB, commit: 900 * MiB };
+  t.mock.timers.tick(500);
+  assert.equal(message, '', 'one low sample is tolerated');
+  t.mock.timers.tick(500);
+  assert.match(message, /low on committed memory \(RAM and page file\)/);
+  assert.match(message, /enlarge its page file/);
+  assert.doesNotMatch(message, /reduce the number of render workers/);
+  watch.stop();
+});
+
+test('low memory advice follows the worker limit reported for this attempt', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  for (const workers of [8, 1, 0]) {
+    for (const [free, commit] of [[12288, 900], [400, 2048], [400, 900]]) {
+      let sample = { free: 12288 * MiB, commit: 2386 * MiB };
+      await assert.rejects(renderWithWindowsMemory(async options => {
+        if (workers) options.onWorkerLimit(workers);
+        sample = { free: free * MiB, commit: commit * MiB };
+        t.mock.timers.tick(500);
+        t.mock.timers.tick(500);
+        options.signal.throwIfAborted();
+      }, { auto: false, signal: new AbortController().signal, read: () => sample, record() {}, retrying: assert.fail }),
+      error => {
+        assert.ok(error instanceof Error);
+        assert.equal(/reduce the number of render workers/.test(error.message), workers > 1);
+        assert.equal(/page file/.test(error.message), commit === 900);
+        assert.equal(/physical memory|low on memory\./.test(error.message), free === 400);
+        return true;
+      });
+    }
   }
 });
 
