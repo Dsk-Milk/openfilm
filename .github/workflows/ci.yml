@@ -1,14 +1,8 @@
 name: ci
+
+# Throwaway adversarial workflow on test/windows-export-memory-adversarial.
+# It replaces the regular CI on that branch only and compares baseline 0.5.7 with the fix.
 on:
-  pull_request:
-    types: [opened, reopened, synchronize, ready_for_review, converted_to_draft]
-    paths-ignore:
-      - 'docs/**'
-      - '.changeset/**'
-      - '*.md'
-      - LICENSE
-      - '.github/ISSUE_TEMPLATE/**'
-      - '.github/*.md'
   workflow_dispatch:
     inputs:
       target:
@@ -19,16 +13,44 @@ on:
         required: true
 permissions:
   contents: read
-concurrency:
-  group: ci-${{ github.ref }}
-  cancel-in-progress: true
 jobs:
-  test:
-    if: github.event_name == 'workflow_dispatch' || !github.event.pull_request.draft
-    uses: ./.github/workflows/test-os.yml
-    with:
-      # pnpm pr sets the template checkbox locally. Unmarked PRs follow the Mac development path.
-      os: >-
-        ${{ (inputs.target == 'macos' ||
-          (github.event_name == 'pull_request' && contains(github.event.pull_request.body, '[x] Developed on Windows')))
-          && 'macos-15' || 'windows-latest' }}
+  adversarial-windows-export-memory:
+    name: adversarial real Windows low-memory export
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: fixed
+      - uses: actions/checkout@v4
+        with:
+          path: baseline
+          ref: c36dffb98d6d8a5aadb1f463af15a5d7d943c4b1
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Install FFmpeg
+        shell: pwsh
+        run: |
+          for ($i = 1; $i -le 3 -and -not (Get-Command ffmpeg -ErrorAction SilentlyContinue); $i++) {
+            choco install ffmpeg --no-progress -y
+            if (-not (Get-Command ffmpeg -ErrorAction SilentlyContinue)) { Start-Sleep -Seconds (20 * $i) }
+          }
+          if (-not (Get-Command ffmpeg -ErrorAction SilentlyContinue)) {
+            $zip = Join-Path $env:RUNNER_TEMP 'ffmpeg.zip'
+            Invoke-WebRequest -Uri 'https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip' -OutFile $zip
+            $want = ([string](Invoke-WebRequest -Uri 'https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip.sha256').Content).Trim().Split(' ')[0]
+            if ((Get-FileHash $zip -Algorithm SHA256).Hash -ne $want) { Write-Error 'the ffmpeg download does not match its SHA-256'; exit 1 }
+            Expand-Archive -Path $zip -DestinationPath (Join-Path $env:RUNNER_TEMP 'ffmpeg')
+            $bin = (Get-ChildItem (Join-Path $env:RUNNER_TEMP 'ffmpeg') -Recurse -Filter ffmpeg.exe | Select-Object -First 1).DirectoryName
+            Add-Content -Path $env:GITHUB_PATH -Value $bin
+            $env:PATH = "$bin;$env:PATH"
+          }
+          if (-not (Get-Command ffmpeg -ErrorAction SilentlyContinue)) { Write-Error 'ffmpeg did not install'; exit 1 }
+          (ffmpeg -version)[0]
+      - name: Run adversarial Windows low-memory test
+        shell: pwsh
+        env:
+          FIXED_ROOT: ${{ github.workspace }}/fixed
+          BASELINE_ROOT: ${{ github.workspace }}/baseline
+        run: node --expose-gc fixed/scripts/adversarial-windows-export-memory.mjs
