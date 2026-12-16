@@ -52,6 +52,16 @@ import { markUsed, sweepCopies } from './cache-sweep.mjs';
 import { freeSpace } from './locations.mjs';
 import { ffmpeg, hash, kill, outDir, renameWithRetry } from './media-tools.mjs';
 
+/**
+ * Studio passes its Windows commit reading to the Node renderer, which cannot read it itself.
+ * Two full-source software transcodes can exhaust commit even with ample free RAM (#675).
+ * @param {boolean} fine whether the copies are for a master export
+ * @param {{ platform: string, free: number, commit?: number }} memory
+ */
+export function copyWorkers(fine, { platform, free, commit = Infinity }) {
+  return fine && platform === 'win32' && Math.min(free, commit) < 4 * 2 ** 30 ? 1 : 2;
+}
+
 /** @typedef {{ id: number, kind: string, scope: string, state: string, at: number, durationMs?: number, bytes?: number }} MediaCopyEvent */
 /** @type {AsyncLocalStorage<(event: MediaCopyEvent) => void>} */
 const copyReport = new AsyncLocalStorage();
@@ -479,9 +489,9 @@ export const firstFrame = (url) => new Promise((done) => {
  * ones too. A video that cannot be copied stays as it is and is told to `failed`. An exact render asks for
  * `requirePlayable` to stop when insufficient disk space prevents a copy its browser needs to draw any picture. `played`: what the render plays of each file (filmVideoParts), for a copy of the parts of a long one.
  * @param {import('playwright-core').Browser} browser @param {string} origin @param {string} root @param {string[]} files
- * @param {{ signal?: AbortSignal, slow?: boolean | 'draft', onFile?: (done: number) => void, fine?: boolean, requirePlayable?: boolean, normalizeCameraFields?: boolean, failed?: (file: string) => void, played?: Map<string, [number, number][] | null> }} [options]
+ * @param {{ signal?: AbortSignal, slow?: boolean | 'draft', onFile?: (done: number) => void, fine?: boolean, commitAvailableBytes?: number, requirePlayable?: boolean, normalizeCameraFields?: boolean, failed?: (file: string) => void, played?: Map<string, [number, number][] | null> }} [options]
  */
-export async function browserCopies(browser, origin, root, files, { signal, slow = false, fine = false, requirePlayable = false, normalizeCameraFields = false, failed, played, onFile } = {}) {
+export async function browserCopies(browser, origin, root, files, { signal, slow = false, fine = false, commitAvailableBytes, requirePlayable = false, normalizeCameraFields = false, failed, played, onFile } = {}) {
   if (!files.length) return new Map();
   /** @type {Promise<import('playwright-core').Page> | null} */
   let tester = null;
@@ -494,7 +504,7 @@ export async function browserCopies(browser, origin, root, files, { signal, slow
   /** @type {string | undefined} */
   let required;
   try {
-    copies = await seekableCopies(files, root, { signal, plays, slow, fine, played, normalizeCameraFields, onFile,
+    copies = await seekableCopies(files, root, { signal, plays, slow, fine, commitAvailableBytes, played, normalizeCameraFields, onFile,
       failed: (file, neededSpace) => {
         if (neededSpace) required ??= file;
         failed?.(file);
@@ -520,9 +530,9 @@ export async function browserCopies(browser, origin, root, files, { signal, slow
  * plays of each file (filmVideoParts): a slow-seeking file too long to copy whole gets a copy of those parts
  * (copyNeed), named by them, which only that render's film plays (partialCopy): the preview never finds it.
  * @param {string[]} files @param {string} root
- * @param {{ signal?: AbortSignal, plays?: (file: string) => Promise<boolean>, slow?: boolean | 'draft', onFile?: (done: number) => void, fine?: boolean, normalizeCameraFields?: boolean, failed?: (file: string, requiredDiskSpace?: boolean) => void, played?: Map<string, [number, number][] | null> }} [options]
+ * @param {{ signal?: AbortSignal, plays?: (file: string) => Promise<boolean>, slow?: boolean | 'draft', onFile?: (done: number) => void, fine?: boolean, commitAvailableBytes?: number, normalizeCameraFields?: boolean, failed?: (file: string, requiredDiskSpace?: boolean) => void, played?: Map<string, [number, number][] | null> }} [options]
  */
-export async function seekableCopies(files, root, { signal, plays, slow = true, fine = false, normalizeCameraFields = false, failed, played, onFile } = {}) {
+export async function seekableCopies(files, root, { signal, plays, slow = true, fine = false, commitAvailableBytes, normalizeCameraFields = false, failed, played, onFile } = {}) {
   const copies = new Map();
   outDir(root, 'seek');
   const queue = [...new Set(files)];
@@ -607,8 +617,7 @@ export async function seekableCopies(files, root, { signal, plays, slow = true, 
     }
   };
   // Master copies use software encoding before the render worker limit takes effect.
-  // On Windows with little RAM left, avoid overlapping two full-source transcodes.
-  if (fine && process.platform === 'win32' && freemem() < 4 * 2 ** 30) await worker();
+  if (copyWorkers(fine, { platform: process.platform, free: freemem(), commit: commitAvailableBytes }) === 1) await worker();
   else await Promise.all([worker(), worker()]);
   return copies;
 }

@@ -16,6 +16,31 @@ import { chunkFolder } from './render-resume.mjs';
 
 const hasFfmpeg = (() => { try { execFileSync('ffmpeg', ['-version'], { stdio: 'ignore' }); return true; } catch { return false; } })();
 
+for (const compose of [true, false]) {
+  test(`a single ${compose ? 'composed' : 'direct'} chunk keeps the cut's duration and drops source chapters and tags`, { skip: !hasFfmpeg && 'no ffmpeg', timeout: 60_000 }, async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'of-render-chapters-'));
+    try {
+      execFileSync('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i', 'color=black:s=96x64:r=25:d=4',
+        '-f', 'lavfi', '-i', 'sine=duration=4', '-f', 'ffmetadata', '-i', 'pipe:0', '-map_metadata', '2', '-map_chapters', '2',
+        '-c:v', 'libx264', '-c:a', 'aac', join(dir, 'shot.mp4')],
+        { input: ';FFMETADATA1\ntitle=Source\n[CHAPTER]\nTIMEBASE=1/1000\nSTART=0\nEND=3500\ntitle=Chapter\n' });
+      writeFileSync(join(dir, 'film.html'), filmHtml({ stage: { w: 96, h: 64 }, tracks: [
+        { clips: [{ id: 'shot', src: 'shot.mp4', time: [0, 3] }] },
+      ] }));
+      const result = await render([dir], { out: join(dir, 'cut.mp4'), compose, fps: 25, partSeconds: 5, workers: 1, hardware: false, onProgress() {} });
+      assert.equal(compose ? result.composed : result.straight, 75, result.lines.join('\n'));
+      const { streams, chapters, format } = JSON.parse(execFileSync('ffprobe', ['-v', 'error', '-show_chapters',
+        '-show_entries', 'stream=codec_type:format=duration:format_tags=title', '-of', 'json', result.out], { encoding: 'utf8' }));
+      assert.deepEqual(streams.map(s => s.codec_type), ['video', 'audio']);
+      assert.deepEqual(chapters, []);
+      assert.equal(format.tags?.title, undefined);
+      assert.equal(Number(format.duration), 3);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+}
+
 test('a multi-part export joins picture and sound in a project whose folder contains a hash', { skip: !hasFfmpeg && 'no ffmpeg', timeout: 60_000 }, async () => {
   const dir = mkdtempSync(join(tmpdir(), "外拍 #1 O'Brien-"));
   try {
@@ -390,7 +415,10 @@ test('Windows counts simultaneous source decoders and both encoders when choosin
   const GB = 2 ** 30;
   const size = { w: 2560, h: 1440 };
   assert.equal(machine(0).available, 0, 'exhausted commit headroom is respected even with free RAM');
-  assert.ok(machine(1 * GB).available <= GB, 'physical RAM and commit headroom are never added together');
+  for (const commit of [GB, 2 * GB, 6.25 * GB, Infinity]) {
+    const budget = machine(commit);
+    assert.equal(budget.available, Math.min(budget.physical, commit), 'the worker reserve is not deducted from the reading');
+  }
   const source = { w: 2160, h: 3840 };
   const layers = [
     { ...source, at: 0, end: 2 }, { ...source, at: 2, end: 5 },
