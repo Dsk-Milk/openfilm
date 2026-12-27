@@ -64,6 +64,8 @@ export interface Plugin {
   /** the files of a project its workbench shows, as patterns (its manifest's `opens`): a link to one opens it */
   opens?: readonly string[];
   skills: string[]; commands?: string[]; on: boolean; beta?: boolean; soon?: boolean; skill?: string; page?: string; files?: string; runs?: boolean; inApp?: boolean; element?: string;
+  /** Why Studio could not read the workbench module declaration. */
+  elementError?: string;
   /** a connector's MCP servers (src/plugins.mjs readMcpServers): given to the agent while it is on */
   mcpServers?: Record<string, { type: 'http'; url: string } | { type: 'stdio'; command: string }>;
   /** the company's own command line that a connector with no server works through, by its name; its skill teaches it */

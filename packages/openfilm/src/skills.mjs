@@ -122,13 +122,14 @@ export const isPlugin = (skill) => Boolean(skill.page || skill.program || skill.
  * into its own page and puts the element where the plugin's workbench is: in the app itself, not in a frame, so it
  * can do all that OpenFilm's own workbenches do, which are loaded the same way. For that it runs only once the
  * person lets this plugin run (pluginRuns). A file that is not there: undefined.
- * @param {string} folder @returns {string | undefined} the module, in the folder
+ * @param {string} folder @param {(error: unknown) => void} [onError] for a workbench that expects a package
+ * @returns {string | undefined} the module, in the folder
  */
-export function elementIn(folder) {
+export function elementIn(folder, onError) {
   try {
     const browser = JSON.parse(readFileSync(join(folder, 'package.json'), 'utf8'))?.browser;
     return typeof browser === 'string' ? fileIn(folder, browser.replace(/^\.\//, '')) ?? undefined : undefined;
-  } catch { return undefined; }
+  } catch (e) { onError?.(e); return undefined; }
 }
 
 

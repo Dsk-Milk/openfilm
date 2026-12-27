@@ -42,7 +42,9 @@ type NewWorkbenchTab = 'active' | 'inactive' | null;
    (lib/workbench-start) */
 
 /** An element the shell holds in the page itself: whether a plugin that brings it is on, and its module (null: none, or not known yet). */
-interface Held { on: boolean; element: string | null; kept: boolean }
+interface Held { on: boolean; element: string | null; elementError?: string; kept: boolean }
+const surfaceProblem = (t: ReturnType<typeof useT>, error?: string) =>
+  error ? `${t('assetDrawer.surfaceFailed')}\n\n${error}` : t('assetDrawer.surfaceMissing');
 const NONE: Readonly<Record<string, string>> = {};
 /** Whether two records hold the same values by the same keys. */
 const sameRecord = (a: Readonly<Record<string, string>>, b: Readonly<Record<string, string>>): boolean =>
@@ -180,7 +182,8 @@ export function useWorkbenchShown(projectId: string, canvasProject: string | und
       const kept = isKept(head, plugins);
       if (!kept && !isWithPage(head, plugins)) continue;
       const was = out.get(head) ?? { on: false, element: null, kept };
-      out.set(head, { kept, on: was.on || p.on, element: was.element ?? (pluginsRead && p.on && p.element ? p.element : null) });
+      out.set(head, { kept, on: was.on || p.on, element: was.element ?? (pluginsRead && p.on && p.element ? p.element : null),
+        elementError: was.elementError ?? (p.on ? p.elementError : undefined) });
     }
     return out;
   }, [plugins, pluginsRead, drawsHere]);
@@ -463,7 +466,7 @@ export function AmongPanes({ frame }: { frame: ReturnType<typeof useProjectFrame
               /* one put in the page before stays while its plugin is off (hidden under what is shown: the panes know) */
               const element = own.element ?? placed[name];
               return !own.on && !element ? null
-                : !element ? (behind ? null : pluginsRead ? <p key={name} className={NOTE} style={{ gridArea: 'main' }}>{t('assetDrawer.surfaceMissing')}</p> : loading(name))
+                : !element ? (behind ? null : pluginsRead ? <p key={name} className={NOTE} style={{ gridArea: 'main' }}>{surfaceProblem(t, own.elementError)}</p> : loading(name))
                   : <PluginElement key={name} url={element} projectId={projectId} plugin={name} conversation={of} behind={behind} ready loading={own.on ? loading(name) : null} failed={failed} />;
             })}
           </React.Fragment>
@@ -546,7 +549,8 @@ export function InPanesPlace({ frame }: { frame: ReturnType<typeof useProjectFra
             className="relative z-[3] flex min-h-0 min-w-0 bg-[var(--dock-line)]"
             style={{ gridArea: 'main', paddingTop: inAppWindow() ? 0 : DOCK_GAP, ...room, ...(shown ? null : { display: 'none' }) }}>
             <div className="relative flex min-h-0 min-w-0 flex-1 bg-[var(--bg-panel)]">
-              <PluginSurface id={id} page={plugin.page} files={plugin.files} inApp={plugin.inApp} element={plugin.element} projectId={projectId} folder={loaded.project.path} />
+              {plugin.elementError ? <p className={NOTE}>{surfaceProblem(t, plugin.elementError)}</p>
+                : <PluginSurface id={id} page={plugin.page} files={plugin.files} inApp={plugin.inApp} element={plugin.element} projectId={projectId} folder={loaded.project.path} />}
             </div>
           </div>
         );
@@ -572,7 +576,7 @@ export function InPanesPlace({ frame }: { frame: ReturnType<typeof useProjectFra
               {element ? (
                 <PluginElement url={element} projectId={projectId} plugin={name} conversation={conversation} ready={Boolean(slots)} loading={<BenchLoading title={title} />}
                   failed={(error) => <p className={NOTE}>{`${t('assetDrawer.surfaceFailed')}\n\n${error}`}</p>} />
-              ) : pluginsRead ? <p className={NOTE}>{t('assetDrawer.surfaceMissing')}</p> : <BenchLoading title={title} />}
+              ) : pluginsRead ? <p className={NOTE}>{surfaceProblem(t, own.elementError)}</p> : <BenchLoading title={title} />}
             </div>
           </div>
         );

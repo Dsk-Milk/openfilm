@@ -2945,12 +2945,19 @@ export async function startStudio({ port = 4747, key, openBrowser = systemBrowse
      /api/providers), not among them */
   const pluginsShown = () => pluginStates().filter((p) => !p.service).map((p) => {
     const folder = join(pluginsDir(), p.id);
-    const module = p.soon ? null : elementIn(folder), commands = p.soon ? null : commandsIn(folder, p.id);
+    let elementError;
+    const module = p.soon ? null : elementIn(folder, (e) => {
+      if (p.workbench && !p.view) {
+        const reason = /** @type {NodeJS.ErrnoException} */ (e).code ?? (e instanceof Error ? e.name : 'Error');
+        elementError = `${p.id}/package.json (${reason})`;
+      }
+    });
+    const commands = p.soon ? null : commandsIn(folder, p.id);
     const icon = appIconIn(folder);
     /* the icon's address changes with its file, so a new one is not hidden by the copy the page keeps an hour */
     let drawn = '';
     if (icon) try { const stat = statSync(join(folder, icon)); drawn = `${stat.size.toString(36)}-${Math.round(stat.mtimeMs).toString(36)}`; } catch { /* gone since it was found */ }
-    return { ...p, ...(module ? { element: pluginPages.surface({ uid: `openfilm/${p.id}`, source: 'own', folder, page: module }).page } : {}),
+    return { ...p, ...(elementError ? { elementError } : {}), ...(module ? { element: pluginPages.surface({ uid: `openfilm/${p.id}`, source: 'own', folder, page: module }).page } : {}),
       ...(icon ? { appIcon: `/api/plugin-icon/${p.id}?v=${encodeURIComponent(`${icon}-${drawn}`)}` } : {}),
       ...(commands ? { commands: Object.keys(commands) } : {}) };
   });
@@ -3229,22 +3236,32 @@ export const runFile = () => join(studioHome(), 'run.json');
 const EDITOR_DIR = fileURLToPath(new URL('../ui/dist/', import.meta.url));
 const TYPES = { '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.woff2': 'font/woff2', '.ico': 'image/x-icon' };
 
+/** Read before committing a 200. These routes are public, so keep the installation path private. */
+function readEditorFile(/** @type {string} */ file) {
+  try { return readFileSync(file); } catch (e) {
+    const code = /** @type {NodeJS.ErrnoException} */ (e).code;
+    throw new HttpError(500, `Cannot read ${basename(file)}${code ? ` (${code})` : ''}.`);
+  }
+}
+
 /** The editor's files: its assets as they are (named by their content, so kept for good), any other path its page. */
 function sendEditor(/** @type {Res} */ res, /** @type {string} */ dir, /** @type {string} */ path, /** @type {Record<string, string | string[]>} */ headers = {}) {
   const root = dir.endsWith(sep) ? dir : dir + sep;
   if (path.startsWith('/assets/')) {
     const file = normalize(join(root, path));
     if (file.startsWith(root + 'assets' + sep) && existsSync(file) && statSync(file).isFile()) {
+      const body = readEditorFile(file);
       res.writeHead(200, { 'content-type': TYPES[/** @type {keyof typeof TYPES} */ (extname(file))] ?? 'application/octet-stream', 'cache-control': 'public, max-age=31536000, immutable' });
-      return res.end(readFileSync(file));
+      return res.end(body);
     }
     res.writeHead(404).end();
     return;
   }
   const page = join(root, 'index.html');
+  const body = existsSync(page) ? readEditorFile(page) : '<!doctype html><meta charset="utf-8"><title>OpenFilm Studio</title><p>The editor is not built: run <code>npm run build:ui</code>.</p>';
   /* no referrer: the page's address holds the key, and a link it opens must not carry it to another site */
   res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', 'referrer-policy': 'no-referrer', ...headers });
-  res.end(existsSync(page) ? readFileSync(page) : '<!doctype html><meta charset="utf-8"><title>OpenFilm Studio</title><p>The editor is not built: run <code>npm run build:ui</code>.</p>');
+  res.end(body);
 }
 
 /**
